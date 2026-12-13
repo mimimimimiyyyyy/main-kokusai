@@ -222,6 +222,9 @@ class Director:
 
     def move(self, target, ms=650):
         x, y = self.center(target)
+        return self.move_to_point(x, y, ms)
+
+    def move_to_point(self, x, y, ms=650):
         self.page.evaluate("([x, y, ms]) => window.__promo.moveTo(x, y, ms)", [x, y, ms])
         self.wait(ms / 1000 + 0.1)
         return x, y
@@ -289,9 +292,12 @@ def take_player(d, base, video_id):
     d.highlight("#player", 1.2)
     d.tap("#player", click=False)
     page.evaluate("document.getElementById('player').play()")
-    d.wait(1.2)
+    # 指の丸が字幕やボタンの文字に重ならないよう、ボタンの並びの右端の余白へ逃がす
+    t = d.loc(".player-tools").bounding_box()
+    d.move_to_point(t["x"] + t["width"] - 24, t["y"] + t["height"] / 2, ms=450)
+    d.wait(0.6)
     b = d.loc("#player").bounding_box()
-    d.highlight_rect(b["x"] + 8, b["y"] + b["height"] * 0.58, b["width"] - 16, b["height"] * 0.24, 1.8)  # 字幕
+    d.highlight_rect(b["x"] + 8, b["y"] + b["height"] * 0.33, b["width"] - 16, b["height"] * 0.24, 1.8)  # 字幕
     page.wait_for_function("document.getElementById('player').ended", timeout=15000)
     d.scroll_to(".step-card", block="start")
     d.wait(0.4)
