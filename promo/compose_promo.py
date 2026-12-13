@@ -31,7 +31,7 @@ FONT_CANDIDATES = ["/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
 FONT_NAME = "IPAGothic"
 ACCENT = (230, 126, 0)
 
-# 台本のカット（秒数の合計が約2分）
+# 台本のカット（秒数の合計は1分54秒）
 CUTS = [
     ("cut01", 8, "footage_wide"),
     ("cut02", 10, "footage_close"),
@@ -42,7 +42,7 @@ CUTS = [
     ("cut07", 14, "phone"),
     ("cut08", 20, "phone"),
     ("cut09", 8, "diagram"),
-    ("cut10", 6, "endcard"),
+    # ("cut10", 6, "endcard"),  # 終わりのタイトル画面。使うときは、この行と telops.csv の最後の行を戻す
 ]
 # 画面録画を台本の秒数に合わせるとき、どこまで速めてよいか（文字入力が速く見えすぎないように）
 MAX_SPEEDUP = {"cut05": 3.0}  # 自動処理の待ち時間は早送りしてよい
@@ -251,7 +251,8 @@ def build(work_video, rec_dir, out_dir):
         elif kind == "footage_close":
             footage_clip(work_video, seconds, out, close=True)
         elif kind == "diagram":
-            still_clip(assets / "diagram.png", seconds, out, zoom=0.03)
+            # 止め絵をゆっくり拡大すると、拡大の位置が1ドット単位でしか動かずガタついて見えるため、動かさない
+            still_clip(assets / "diagram.png", seconds, out, zoom=0.0)
         elif kind == "endcard":
             still_clip(assets / "endcard.png", seconds, out, zoom=0.0)
         else:
