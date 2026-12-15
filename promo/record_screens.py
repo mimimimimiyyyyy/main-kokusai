@@ -171,12 +171,39 @@ def start_server(work_dir):
     ctx = skill.register_skill_transfer(app, conn=conn, whisper_model=replay, llm_fn=replay,
                                         media_dir=str(media), run_in_background=True)
     add_pdf_viewer(app, skill, ctx, work_dir)
+    seed_past_videos(ctx.conn)
     port = free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     threading.Thread(target=server.run, daemon=True).start()
     while not server.started:
         time.sleep(0.05)
     return f"http://127.0.0.1:{port}", replay, server
+
+
+# 「投稿した動画がたまっていく」様子を見せるための、これまでに投稿された動画（一覧に出すだけ）
+PAST_VIDEOS = [
+    ("型枠の建て込み", "佐藤", "2026-11-18 10:12:00", "型枠組立"),
+    ("鉄筋の結束", "鈴木", "2026-11-25 14:40:00", "鉄筋結束"),
+    ("石膏ボードの張り方", "田中", "2026-12-02 09:05:00", "ボード張り"),
+]
+
+
+def seed_past_videos(conn):
+    for title, explainer, created, work in PAST_VIDEOS:
+        video_id = conn.execute(
+            "INSERT INTO skill_videos (title, explainer, filename, status, duration, created, updated) VALUES (?,?,?,?,?,?,?)",
+            (title, explainer, f"{title}.mp4", "done", 180.0, created, created)).lastrowid
+        tag_id = conn.execute("SELECT id FROM skill_tags WHERE name=?", (work,)).fetchone()[0]
+        conn.execute(
+            "INSERT INTO skill_annotations (video_id, layer, label, tag_id, source, created) VALUES (?,?,?,?,?,?)",
+            (video_id, "video_tag", work, tag_id, "llm", created))
+    conn.commit()
+
+
+def video_id_by_title(base, title):
+    import httpx
+    videos = httpx.get(f"{base}/skill/api/videos").json()["videos"]
+    return next(v["video_id"] for v in videos if v["title"] == title)
 
 
 def tag_ids_by_name(base):
@@ -285,6 +312,12 @@ def take_post(d, base, video_path):
     d.caption("post_done")
     d.highlight(".steps-status", 1.4)
     d.highlight("text=動画を見る", 1.4)
+    d.caption("post_stock")
+    page.wait_for_function("document.querySelectorAll('#recent-uploads .video-card').length >= 4")
+    d.scroll_to("#recent-uploads")
+    d.wait(0.6)
+    d.highlight("#recent-uploads", 2.4)
+    d.wait(0.4)
     d.mark("end")
 
 
@@ -472,7 +505,8 @@ def main():
         browser = p.chromium.launch(executable_path=args.chromium,
                                     args=["--autoplay-policy=no-user-gesture-required"])
         manifest["post"] = record(take_post, "post", browser, out, PHONE, "finger", base, args.video)
-        manifest["watch"] = record(take_watch, "watch", browser, out, PHONE, "finger", base, 1)
+        manifest["watch"] = record(take_watch, "watch", browser, out, PHONE, "finger", base,
+                                    video_id_by_title(base, VIDEO_TITLE))
         manifest["find"] = record(take_find, "find", browser, out, PHONE, "finger", base)
         manifest["tags"] = record(take_tags, "tags", browser, out, PC, "arrow", base, tag_ids)
         manifest["search"] = record(take_search, "search", browser, out, PHONE, "finger", base)
