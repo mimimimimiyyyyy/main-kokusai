@@ -712,8 +712,11 @@ def make_llm_fn(provider=None, model=None, openai_client=None):
 
     def call_openai(prompt):
         if "openai" not in clients:
-            import openai
-            clients["openai"] = openai_client or openai.OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+            if openai_client is None:
+                import openai
+                clients["openai"] = openai.OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+            else:
+                clients["openai"] = openai_client
         res = clients["openai"].chat.completions.create(
             model=model,
             messages=[{"role": "user", "content": prompt}],
@@ -1149,15 +1152,6 @@ def match_tag(word, tags, threshold=SKILL_TAG_FUZZY_THRESHOLD):
             if len(other) >= 2 and other in key and len(other) > best_len:
                 best, best_len = {"tag": tag, "method": "partial", "score": 100.0}, len(other)
     return best
-    for tag in candidates:
-        for name in [tag["name"]] + tag["aliases"]:
-            other = normalize_term(name)
-            if key in other:
-                continue
-            score = fuzz.ratio(key, other)
-            if score >= threshold and (best is None or score > best["score"]):
-                best = {"tag": tag, "method": "fuzzy", "score": round(score, 1)}
-    return best
 
 
 def judge_difficulty(steps, thresholds=SKILL_DIFFICULTY_THRESHOLDS):
@@ -1185,10 +1179,11 @@ def add_tag_candidate(conn, video_id, word, category):
 
 
 def assign_tags(conn, video_id, steps, step_terms, method_version, difficulty=SKILL_DIFFICULTY_TAG,
-                threshold=SKILL_TAG_FUZZY_THRESHOLD):
+                threshold=SKILL_TAG_FUZZY_THRESHOLD, work_tag=None):
     """
     ③ の2〜5: 言葉をタグ一覧と照合し、手順の時間帯に場面タグを付け、場面タグをまとめて動画タグにする。
     step_terms: {手順の番号: [{"word", "category"}, ...]}
+    work_tag: AIが作業の種類の一覧から選んだタグ（動画タグに加え、作業の種類から探せるようにする）
     """
     tags = list_skill_tags(conn)
     conn.execute("DELETE FROM skill_annotations WHERE video_id=? AND layer IN ('scene_tag', 'video_tag')", (video_id,))
@@ -1213,6 +1208,9 @@ def assign_tags(conn, video_id, steps, step_terms, method_version, difficulty=SK
                  json.dumps({"words": entry["words"]}, ensure_ascii=False), "llm", method_version, now)
             )
             video_tag_ids[tag_id] = {"tag": entry["tag"], "source": "scene"}
+
+    if work_tag is not None:
+        video_tag_ids.setdefault(work_tag["tag_id"], {"tag": work_tag, "source": "work_type"})
 
     if difficulty and steps:
         level, score = judge_difficulty(steps)
@@ -1253,6 +1251,60 @@ def get_video_tags(conn, video_id):
     return [{"tag_id": r[0], "name": r[1], "category": r[2]} for r in rows]
 
 
+def work_type_paths(tags):
+    """作業の種類の一覧を「設備工事 > 電気工事 > 配線接続」の形で返す（AIに選ばせるため）。"""
+    by_id = {t["tag_id"]: t for t in tags}
+    paths = {}
+    for t in tags:
+        if t["category"] != "作業":
+            continue
+        chain, cur = [], t
+        while cur:
+            chain.insert(0, cur["name"])
+            cur = by_id.get(cur["parent_id"])
+        paths[t["name"]] = " > ".join(chain)
+    return paths
+
+
+def build_work_type_prompt(title, segments, paths):
+    text = "".join(s["text"] for s in segments)[:3000]
+    choices = "\n".join(f"- {p}" for p in paths.values())
+    return f"""# task: work_type
+建設現場の作業説明動画を、作業の種類の一覧から分類します。
+
+動画のタイトル: {title}
+文字起こし: {text}
+
+作業の種類の一覧（「上位 > 下位」の形）:
+{choices}
+
+- 一覧の中から、この動画の作業に最も合うものを1つ選び、その一番右の名前を work_type に書く（できるだけ下位の具体的なもの）
+- 一覧に合うものが無ければ work_type を空にし、new_work_type に作業の種類の名前を書く
+
+次の形のJSONだけを返してください: {{"work_type": "...", "new_work_type": ""}}
+"""
+
+
+def classify_work_type(llm_fn, title, segments, tags):
+    """
+    作業の種類をAIが一覧から1つ選ぶ。言葉の照合だけだと、作業名が話されない動画は
+    どの分類にも入らず、作業の種類からたどっても見つからなくなるため。
+    戻り値: (選ばれたタグ または None, 一覧に無かったときの作業名, LLMの生の出力)
+    """
+    paths = work_type_paths(tags)
+
+    def validate(data):
+        work = str(data.get("work_type") or "").strip()
+        new = str(data.get("new_work_type") or "").strip()
+        if work and work not in paths:
+            raise ValueError(f"work_type は一覧の名前から選んでください: {work}")
+        return work, new
+
+    (work, new), raw = call_llm_json(llm_fn, build_work_type_prompt(title, segments, paths), validate)
+    tag = next((t for t in tags if t["category"] == "作業" and t["name"] == work), None) if work else None
+    return tag, new, raw
+
+
 def step_tagging(ctx, video_id):
     """③ タグ付け（言葉の抽出 → タグ一覧と照合 → 場面タグ → 難易度 → 動画タグ）。"""
     if ctx.llm_fn is None:
@@ -1271,7 +1323,36 @@ def step_tagging(ctx, video_id):
         step_terms.setdefault(i, []).extend(extra)
     method_version = f"{getattr(ctx.llm_fn, 'method_version', 'llm')}@{datetime.now().strftime('%Y%m%d%H%M%S')}"
     save_llm_result(ctx.conn, video_id, "tag_terms", method_version, {"raw": raw})
-    assign_tags(ctx.conn, video_id, steps, step_terms, method_version, difficulty=ctx.difficulty)
+    work_tag = classify_and_save_work_type(ctx, video_id, method_version)
+    assign_tags(ctx.conn, video_id, steps, step_terms, method_version, difficulty=ctx.difficulty, work_tag=work_tag)
+
+
+def classify_and_save_work_type(ctx, video_id, method_version):
+    """作業の種類をAIに選ばせて保存する。一覧に無ければ新タグ候補（分類: 作業）にする。"""
+    video = get_skill_video(ctx.conn, video_id)
+    tags = list_skill_tags(ctx.conn)
+    tag, new, raw = classify_work_type(ctx.llm_fn, video["title"], get_segments(ctx.conn, video_id), tags)
+    save_llm_result(ctx.conn, video_id, "work_type", method_version, {"raw": raw})
+    if tag is None and new:
+        add_tag_candidate(ctx.conn, video_id, new, "作業")
+        ctx.conn.commit()
+    return tag
+
+
+def saved_work_type(conn, video_id):
+    """保存済みのAIの分類結果から、作業の種類のタグを探す（タグ一覧を変えた後の付け直し用）。"""
+    row = conn.execute(
+        "SELECT result FROM skill_llm_results WHERE video_id=? AND kind='work_type' ORDER BY id DESC LIMIT 1",
+        (video_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        work = str(parse_json_text(json.loads(row[0])["raw"]).get("work_type") or "").strip()
+    except Exception:
+        return None
+    m = match_tag(work, [t for t in list_skill_tags(conn) if t["category"] == "作業"]) if work else None
+    return m["tag"] if m else None
 
 
 SKILL_STEPS = [("media", step_media), ("transcribe", step_transcribe), ("procedure", step_procedure),
@@ -1291,15 +1372,19 @@ def descendant_tag_ids(conn, tag_id):
     return [r[0] for r in rows]
 
 
-def search_videos(conn, work_tag_id=None, tag_ids=(), include_unfinished=False):
+def search_videos(conn, work_tag_id=None, tag_ids=(), include_unfinished=False, unclassified=False):
     """
     ④ の1〜2: 作業の種類が選ばれたら、その分類（下位の分類を含む）の動画タグを持つ動画。
     タグが選ばれたら、選ばれたタグをすべて持つ動画だけ（AND検索）。
+    unclassified=True なら、作業の種類のタグが1つも付いていない動画だけ。
     """
     sql = f"SELECT {', '.join(VIDEO_COLUMNS)} FROM skill_videos WHERE 1=1"
     params = []
     if not include_unfinished:
         sql += " AND status='done'"
+    if unclassified:
+        sql += """ AND id NOT IN (SELECT a.video_id FROM skill_annotations a JOIN skill_tags t ON t.id = a.tag_id
+                                  WHERE a.layer='video_tag' AND t.category='作業')"""
     if work_tag_id is not None:
         ids = descendant_tag_ids(conn, work_tag_id)
         sql += f""" AND id IN (SELECT video_id FROM skill_annotations
@@ -1518,8 +1603,15 @@ def rematch_video_tags(ctx, video_id):
             [{"word": w, "category": "道具"} for w in step.get("tools", [])]
             + [{"word": w, "category": "資材"} for w in step.get("materials", [])])
     assign_tags(ctx.conn, video_id, steps, step_terms, f"rematch@{datetime.now().strftime('%Y%m%d%H%M%S')}",
-                difficulty=ctx.difficulty)
+                difficulty=ctx.difficulty, work_tag=saved_work_type(ctx.conn, video_id))
     return True
+
+
+def reclassify_video(ctx, video_id):
+    """作業の種類をAIで選び直し、タグを付け直す（以前に投稿した動画の分類用）。"""
+    method_version = f"{getattr(ctx.llm_fn, 'method_version', 'llm')}@{datetime.now().strftime('%Y%m%d%H%M%S')}"
+    classify_and_save_work_type(ctx, video_id, method_version)
+    return rematch_video_tags(ctx, video_id)
 
 
 # --- 11. API（/skill/api/...） ---
@@ -1584,12 +1676,13 @@ def create_skill_router(ctx):
         return {"video_id": video_id, "status": get_skill_video(ctx.conn, video_id)["status"]}
 
     @router.get("/skill/api/videos")
-    def api_skill_videos(work_tag: Optional[int] = None, tags: str = "", include_unfinished: bool = False):
+    def api_skill_videos(work_tag: Optional[int] = None, tags: str = "", include_unfinished: bool = False,
+                         unclassified: bool = False):
         try:
             tag_ids = [int(t) for t in tags.split(",") if t.strip()]
         except ValueError:
             raise HTTPException(status_code=400, detail="tags はタグIDのカンマ区切りで指定してください")
-        videos = search_videos(ctx.conn, work_tag, tag_ids, include_unfinished)
+        videos = search_videos(ctx.conn, work_tag, tag_ids, include_unfinished, unclassified)
         result = []
         facet_counts = {}
         for v in videos:
@@ -1667,6 +1760,18 @@ def create_skill_router(ctx):
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="保留中の候補が見つかりません")
         return {"status": "rejected"}
+
+    @router.post("/skill/api/reclassify")
+    # 作業の種類をAIで選び直す（以前に投稿した動画や、作業の種類を増やした後に使う）。動画ごとにLLMを1回呼ぶ
+    def api_skill_reclassify():
+        done = [v["id"] for v in search_videos(ctx.conn) if v["id"] not in ctx.running]
+        updated = 0
+        for video_id in done:
+            try:
+                updated += bool(reclassify_video(ctx, video_id))
+            except Exception:
+                traceback.print_exc()
+        return {"status": "done", "videos": updated}
 
     @router.post("/skill/api/rematch")
     # タグ一覧を変えた後、全動画のタグを付け直す（保存済みの抽出結果を使い、LLMは呼ばない）
@@ -1750,8 +1855,10 @@ def register_skill_transfer(app, conn=None, whisper_model=None, openai_client=No
     if not isinstance(conn, SerializedConnection):
         conn = SerializedConnection(conn)
     os.makedirs(media_dir, exist_ok=True)
-    if conn.execute("SELECT COUNT(*) FROM skill_tags").fetchone()[0] == 0:
-        print("技能伝承: タグ一覧の初期データを投入しました", seed_skill_tags(conn, seed_csv))
+    # 初期データに増えたタグだけを足す（同じ名前のタグは上書きしないので、画面で編集した内容は残る）
+    seeded = seed_skill_tags(conn, seed_csv)
+    if seeded["inserted"]:
+        print("技能伝承: タグ一覧の初期データを追加しました", seeded)
     if llm_fn is None:
         llm_fn = make_llm_fn(openai_client=openai_client)
     if mask_fn is None:
@@ -1823,6 +1930,21 @@ SKILL_SEED_TAGS_CSV = """name,category,parent,aliases
 モルタル,資材,,
 墜落防止,安全,,墜落|転落|安全帯|フルハーネス
 保護具,安全,,ヘルメット|保護メガネ|手袋
+設備工事,作業,,設備
+電気工事,作業,設備工事,電気|電工
+配線接続,作業,電気工事,配線|結線|電線の接続|端子台への接続|端子台への結束
+分電盤・ブレーカー,作業,電気工事,分電盤|盤工事|ブレーカー交換|ブレーカーの取り付け
+照明・コンセント,作業,電気工事,照明|コンセント|器具付け
+給排水設備,作業,設備工事,配管|給水|排水
+ドライバー,道具,,プラスドライバー|マイナスドライバー|ねじ回し
+圧着工具,道具,,圧着ペンチ|圧着
+ペンチ,道具,,ニッパー
+検電器,道具,,検電
+電線,資材,,ケーブル|IV線|VVF
+ブレーカー,資材,,遮断器|配線用遮断器
+端子台,資材,,ターミナル
+圧着端子,資材,,丸端子|Y端子
+感電防止,安全,,感電|絶縁|検電確認
 初級,難易度,,
 中級,難易度,,
 上級,難易度,,
@@ -2036,9 +2158,10 @@ SKILL_PAGE_HTML = r'''<!DOCTYPE html>
 
         // --- ホーム（作業の種類のボタンを、階層をタップでたどる） ---
         async function renderHome(params) {
-            let tags;
+            let tags, unclassified;
             try {
                 tags = await loadTags();
+                unclassified = (await api("/skill/api/videos?unclassified=true")).videos.length;
             } catch (err) {
                 return showError(err);
             }
@@ -2061,6 +2184,7 @@ SKILL_PAGE_HTML = r'''<!DOCTYPE html>
                     <h2>${current ? esc(current.name) : "作業の種類を選ぶ"}</h2>
                     <div class="work-grid">${buttons || '<p class="muted">下位の分類はありません</p>'}</div>
                     <p>${allLink}</p>
+                    ${!current && unclassified ? `<p><a class="button small" id="unclassified-link" href="#/list?unclassified=1">作業の分類がまだの動画（${unclassified}件）</a></p>` : ""}
                 </div>
                 ${current ? "" : `
                 <div class="section">
@@ -2157,10 +2281,11 @@ SKILL_PAGE_HTML = r'''<!DOCTYPE html>
         async function renderList(params) {
             const workId = params.get("work") ? Number(params.get("work")) : null;
             const selected = (params.get("tags") || "").split(",").filter(Boolean).map(Number);
+            const unclassified = params.get("unclassified") === "1";
             let tags, data;
             try {
                 tags = await loadTags();
-                data = await api(`/skill/api/videos?${new URLSearchParams({ ...(workId ? { work_tag: workId } : {}), tags: selected.join(",") })}`);
+                data = await api(`/skill/api/videos?${new URLSearchParams({ ...(workId ? { work_tag: workId } : {}), tags: selected.join(","), ...(unclassified ? { unclassified: "true" } : {}) })}`);
             } catch (err) {
                 return showError(err);
             }
@@ -2185,7 +2310,8 @@ SKILL_PAGE_HTML = r'''<!DOCTYPE html>
             app.innerHTML = `
                 <div class="section">
                     ${breadcrumb(tags, workId, true)}
-                    <h2>${work ? esc(work.name) + " の動画" : "すべての動画"}（${data.videos.length}件）</h2>
+                    <h2>${work ? esc(work.name) + " の動画" : unclassified ? "作業の分類がまだの動画" : "すべての動画"}（${data.videos.length}件）</h2>
+                    ${unclassified ? '<p class="muted">タグ一覧の管理（PC向け）の「作業の分類をやり直す」で分類できます</p>' : ""}
                     ${filterHtml ? `<p class="muted" style="margin:0 0 4px">タグで絞り込み（複数選ぶと、すべてに当てはまる動画だけ）</p>${filterHtml}` : ""}
                     ${selected.length ? `<p><a class="button small" href="${listHash(workId, [])}">絞り込みを解除</a></p>` : ""}
                 </div>
@@ -2391,6 +2517,8 @@ SKILL_PAGE_HTML = r'''<!DOCTYPE html>
                                  : '<p class="muted">保留中の候補はありません</p>'}
                     <p><button onclick="rematchAll()">全動画のタグを付け直す</button>
                     <span class="muted">タグや別名を変えた後に押すと、これまでの動画にも反映されます（AIは使いません）</span></p>
+                    <p><button onclick="reclassifyAll()">作業の分類をやり直す</button>
+                    <span class="muted">作業の種類を増やした後や、分類がまだの動画があるときに押します（AIを使います）</span></p>
                 </div>
                 <div class="section" id="tag-form-section">
                     <h2 id="tag-form-title">タグを追加</h2>
@@ -2494,6 +2622,16 @@ SKILL_PAGE_HTML = r'''<!DOCTYPE html>
             try {
                 await api(`/skill/api/tag_candidates/${candidateId}/reject`, { method: "POST" });
                 renderTags("却下しました（同じ言葉は今後候補に出ません）");
+            } catch (err) {
+                alert(err.message);
+            }
+        }
+
+        async function reclassifyAll() {
+            if (!confirm("すべての動画の作業の分類を、AIでやり直しますか？（動画の本数だけ時間がかかります）")) return;
+            try {
+                const res = await api("/skill/api/reclassify", { method: "POST" });
+                renderTags(`${res.videos}本の動画の作業の分類をやり直しました`);
             } catch (err) {
                 alert(err.message);
             }

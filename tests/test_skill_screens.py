@@ -13,7 +13,7 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from conftest import SEED_CSV, FakeLLM, FakeWhisperModel
+from conftest import chromium_executable, SEED_CSV, FakeLLM, FakeWhisperModel
 
 playwright_api = pytest.importorskip("playwright.sync_api")
 
@@ -48,7 +48,7 @@ def server(skill, conn, tmp_path):
 @pytest.fixture
 def page():
     with playwright_api.sync_playwright() as p:
-        browser = p.chromium.launch()
+        browser = p.chromium.launch(executable_path=chromium_executable())
         context = browser.new_context(**PHONE)
         pg = context.new_page()
         errors = []
@@ -202,7 +202,7 @@ def test_home_walks_work_type_hierarchy_to_list(skill, server, page, sample_vide
     page.goto(f"{base}/skill#/")
     page.wait_for_selector(".work-grid a")
     assert page.locator(".work-grid a").all_inner_texts() == [
-        "躯体工事\nさらに選ぶ ▶", "仕上工事\nさらに選ぶ ▶", "仮設工事\nさらに選ぶ ▶"]
+        "躯体工事\nさらに選ぶ ▶", "仕上工事\nさらに選ぶ ▶", "仮設工事\nさらに選ぶ ▶", "設備工事\nさらに選ぶ ▶"]
     assert no_horizontal_scroll(page)
     screenshot(page, "04_home")
 

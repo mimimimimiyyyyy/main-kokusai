@@ -257,7 +257,8 @@ class FakeLLM:
     """
 
     def __init__(self, **responses):
-        self.responses = {"procedure": [DEFAULT_PROCEDURE], "tag_terms": [DEFAULT_TAG_TERMS], **responses}
+        self.responses = {"procedure": [DEFAULT_PROCEDURE], "tag_terms": [DEFAULT_TAG_TERMS],
+                          "work_type": [{"work_type": "型枠組立", "new_work_type": ""}], **responses}
         self.prompts = []
         self.method_version = "fake:llm"
 
@@ -273,3 +274,9 @@ class FakeLLM:
 
     def prompts_for(self, task):
         return [p for p in self.prompts if p.startswith(f"# task: {task}")]
+
+
+def chromium_executable():
+    """画面のテストに使う Chromium（環境変数 PW_CHROMIUM で指定できる。無ければ Playwright の既定）。"""
+    path = os.environ.get("PW_CHROMIUM")
+    return path if path and os.path.exists(path) else None

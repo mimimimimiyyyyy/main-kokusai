@@ -11,7 +11,8 @@
 
 音声認識（Whisper）とLLMは、この場では呼ばない。
 - 文字起こし・手順書の文面: Colabで実際に動かしたときの結果（ご提供の録画に映っている内容）
-- タグの元になる言葉: デモ用に用意したもの（動画に出てくる言葉）
+- タグの元になる言葉と作業の種類の選択: デモ用に用意したもの（動画に出てくる言葉）
+タグ一覧はセルの初期データ（電気工事などを含む）をそのまま使う。
 動画の変換・字幕・手順書PDFの作成・タグの照合・検索などは、アプリ本体（skill_transfer_cell.py）がそのまま動く。
 
 使い方:
@@ -52,18 +53,12 @@ PROCEDURE = {"steps": [{
     "tools": [], "materials": ["電線"], "cautions": ["感電に注意すること"],
     "tips": ["しっかりと結束するのがコツ"]}]}
 
-# --- デモ用: 管理者が登録しておいたタグと、動画から拾われる言葉 ---
-DEMO_TAGS = [
-    {"name": "電気工事", "category": "作業", "parent": None, "aliases": []},
-    {"name": "配線接続", "category": "作業", "parent": "電気工事", "aliases": ["端子台への結束", "電線の接続"]},
-    {"name": "電線", "category": "資材", "parent": None, "aliases": ["ケーブル", "IV線"]},
-    {"name": "ドライバー", "category": "道具", "parent": None, "aliases": ["プラスドライバー"]},
-    {"name": "感電防止", "category": "安全", "parent": None, "aliases": ["感電", "絶縁"]},
-]
+# --- デモ用: 動画から拾われる言葉と、作業の種類の選択 ---
 TAG_TERMS = {"steps": [{"step_index": 0, "terms": [
     {"word": "端子台への結束", "category": "作業"}, {"word": "電線", "category": "資材"},
     {"word": "ドライバー", "category": "道具"}, {"word": "感電", "category": "安全"},
-    {"word": "ブレーカー", "category": "資材"}]}]}  # ブレーカーはタグ一覧に無いので新タグ候補になる
+    {"word": "絶縁テープ", "category": "資材"}]}]}  # 絶縁テープはタグ一覧に無いので新タグ候補になる
+WORK_TYPE = {"work_type": "配線接続", "new_work_type": ""}
 
 
 def load_cell():
@@ -90,7 +85,12 @@ class Replay:
 
     def __call__(self, prompt):  # make_llm_fn と同じ呼び出し方（プロンプト → JSONの文字列）
         time.sleep(self.delay)
-        data = PROCEDURE if prompt.startswith("# task: procedure") else TAG_TERMS
+        if prompt.startswith("# task: procedure"):
+            data = PROCEDURE
+        elif prompt.startswith("# task: work_type"):
+            data = WORK_TYPE
+        else:
+            data = TAG_TERMS
         return json.dumps(data, ensure_ascii=False)
 
 
@@ -179,17 +179,9 @@ def start_server(work_dir):
     return f"http://127.0.0.1:{port}", replay, server
 
 
-def add_demo_tags(base):
-    """管理者が登録しておいた想定のタグ（電気工事など）を、タグ管理のAPIで登録する。"""
+def tag_ids_by_name(base):
     import httpx
-    ids = {t["name"]: t["tag_id"] for t in httpx.get(f"{base}/skill/api/tags").json()["tags"]}
-    for tag in DEMO_TAGS:
-        body = {"name": tag["name"], "category": tag["category"], "aliases": tag["aliases"],
-                "parent_id": ids[tag["parent"]] if tag["parent"] else None}
-        res = httpx.post(f"{base}/skill/api/tags", json=body)
-        res.raise_for_status()
-        ids[tag["name"]] = res.json()["tag_id"]
-    return ids
+    return {t["name"]: t["tag_id"] for t in httpx.get(f"{base}/skill/api/tags").json()["tags"]}
 
 
 class Director:
@@ -358,9 +350,12 @@ def take_find(d, base):
     d.mark("start")
     d.caption("find_browse")
     d.wait(0.5)
+    d.tap(".work-grid a:has-text('設備工事')")
+    page.wait_for_selector(".work-grid a:has-text('電気工事')")
+    d.wait(0.5)
     d.tap(".work-grid a:has-text('電気工事')")
     page.wait_for_selector(".work-grid a:has-text('配線接続')")
-    d.wait(0.6)
+    d.wait(0.5)
     d.tap(".work-grid a:has-text('配線接続')")
     page.wait_for_selector("#video-list .video-card")
     d.wait(0.6)
@@ -426,7 +421,7 @@ def take_tags(d, base, tag_ids):
     d.wait(0.9)  # 編集フォームまで画面が動く
     d.tap("#tag-aliases")
     page.keyboard.press("End")
-    d.type_slowly("|結線", per_char=0.32)
+    d.type_slowly("|電線の結束", per_char=0.3)
     d.tap("#tag-save")
     page.wait_for_selector("text=タグを保存しました")
     d.wait(0.3)
@@ -468,7 +463,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
 
     base, replay, server = start_server(out / "app")
-    tag_ids = add_demo_tags(base)
+    tag_ids = tag_ids_by_name(base)
     replay.delay = 2.5  # 処理の進み具合が見えるように
 
     from playwright.sync_api import sync_playwright

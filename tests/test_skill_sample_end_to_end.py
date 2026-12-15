@@ -22,7 +22,7 @@ import wave
 
 import numpy as np
 import pytest
-from conftest import ColabStubs, FakeWhisperModel, run_whole_cell, whisper_segment
+from conftest import chromium_executable, ColabStubs, FakeWhisperModel, run_whole_cell, whisper_segment
 
 pyopenjtalk = pytest.importorskip("pyopenjtalk")
 playwright_api = pytest.importorskip("playwright.sync_api")
@@ -133,7 +133,12 @@ class FakeOpenAIClient:
             def create(self, **kwargs):
                 client.calls.append(kwargs)
                 prompt = kwargs["messages"][0]["content"]
-                data = client.PROCEDURE if prompt.startswith("# task: procedure") else client.TAG_TERMS
+                if prompt.startswith("# task: procedure"):
+                    data = client.PROCEDURE
+                elif prompt.startswith("# task: work_type"):
+                    data = {"work_type": "型枠組立", "new_work_type": ""}
+                else:
+                    data = client.TAG_TERMS
                 message = type("Message", (), {"content": json.dumps(data, ensure_ascii=False)})
                 return type("Response", (), {"choices": [type("Choice", (), {"message": message})]})
 
@@ -166,7 +171,7 @@ def test_sample_video_end_to_end_with_the_cell_alone(tmp_path):
         media_dir = env["SKILL_MEDIA_DIR"]
 
         with playwright_api.sync_playwright() as p:
-            browser = p.chromium.launch()
+            browser = p.chromium.launch(executable_path=chromium_executable())
             page = browser.new_context(**PHONE).new_page()
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))
@@ -221,7 +226,7 @@ def test_sample_video_end_to_end_with_the_cell_alone(tmp_path):
             scene = {(t["name"], t["start"]) for t in video["scene_tags"]}
             assert ("セパレーター", times[3][0]) in scene and ("レベル", times[5][0]) in scene
             assert [c["word"] for c in get_json(base, "/skill/api/tag_candidates")["candidates"]] == ["墨", "Pコン"]
-            assert len(stubs.openai_client.calls) == 2  # 手順書とタグ抽出の2回だけLLMを呼ぶ
+            assert len(stubs.openai_client.calls) == 3  # 手順書・タグの言葉・作業の種類の3回だけLLMを呼ぶ
 
             # ④ 閲覧: 作業の種類をたどって一覧 → タグで絞り込み → 場面から再生
             page.goto(f"{base}/skill#/")
