@@ -1,7 +1,8 @@
 """
 使い方の紹介動画を組み立てる（参考: ホテル_メニュー開発.mp4 の作り）。
 
-構成: タイトル → ① 投稿する（スマホ）→ ② 探す・③ 見て学ぶ（スマホ）→ ④ タグを整える（PC）→ タイトル
+構成: タイトル → ① 投稿する（スマホ）→ ② 探す（スマホ）→ ②の補足 タグを整える（PC・短め）
+→ ② 言葉で探す〜③ 見て学ぶ（スマホ）→ タイトル
 - スマホの場面: スマホを右に大きく置き、左に「段階の札・役割・区切り線・説明文」
 - PCの場面: 画面を影付きのカードで大きく見せ、下に「段階の札・説明文」
 - 待ち時間（AIの自動処理）は早送りし、「▶▶ 早送り ×N」の札を出す
@@ -25,7 +26,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 HERE = Path(__file__).resolve().parent
 TELOPS = HERE / "telops.csv"
 W, H, FPS = 1920, 1080, 30
-TAKES = ["post", "find_watch", "tags"]
+TAKES = ["post", "find", "tags", "search_watch"]
 TITLE_SECONDS = 4.0
 FF_TARGET_SECONDS = 4.0  # 待ち時間は、この秒数まで早送りする
 FADE = 0.25
@@ -114,10 +115,14 @@ def caption_phone(row, path):
 
 
 def caption_pc(row, path):
-    """PCの場面の下: 段階の札・説明文。"""
+    """PCの場面の下: 段階の札・役割・説明文。"""
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     right = pill(draw, PC_CARD[0], 985, row["label"], 34, 24, 56)
+    if row["role"]:
+        f = font(32)
+        draw.text((right + 18, 1013), row["role"], font=f, fill=SUB, anchor="lm")
+        right += 18 + draw.textlength(row["role"], font=f)
     draw.text((right + 26, 1013), row["text"], font=font(44), fill=INK, anchor="lm")
     img.save(path)
 

@@ -1,7 +1,8 @@
 """
 紹介動画の画面録画。アプリをこの場で起動し、ブラウザで使い方どおりに操作しながら録画する。
 
-- 録画は3本: ① 投稿する（スマホ）、②③ 探す・見て学ぶ（スマホ）、④ タグを整える（PC）
+- 録画は4本: ① 投稿する（スマホ）、② 探す（スマホ）、②の補足 タグを整える（PC・短め）、
+  ② 言葉で探す〜③ 見て学ぶ（スマホ）
 - スマホの場面はスマホの大きさ（390x844）、PCの場面は 1200x675 で録画する。枠は compose_promo.py で付ける
 - 説明文（テロップ）は録画に入れない。各説明文を出し始める時刻を manifest.json に記録し、
   compose_promo.py が telops.csv の文言を後から合成する
@@ -295,8 +296,8 @@ def take_post(d, base, video_path):
     d.mark("end")
 
 
-# --- ② 探す・③ 見て学ぶ（スマホ・若手） ---
-def take_find_and_watch(d, base, video_id):
+# --- ② 探す: 作業の種類・タグ（スマホ・若手） ---
+def take_find(d, base):
     page = d.page
     page.goto(f"{base}/skill#/")
     page.wait_for_selector(".work-grid a")
@@ -316,6 +317,16 @@ def take_find_and_watch(d, base, video_id):
     d.wait(0.5)
     d.highlight(".tag-filter.selected", 1.0)
     d.highlight("#video-list .video-card", 1.4)
+    d.mark("end")
+
+
+# --- ② 言葉で探す〜③ 見て学ぶ（スマホ・若手） ---
+def take_search_and_watch(d, base, video_id):
+    page = d.page
+    page.goto(f"{base}/skill#/")
+    page.wait_for_selector(".work-grid a")
+    d.wait(0.6)
+    d.mark("start")
     d.caption("find_search")
     d.tap("header a[title='検索']")
     page.wait_for_selector("#search-input")
@@ -373,7 +384,7 @@ def take_find_and_watch(d, base, video_id):
     d.mark("end")
 
 
-# --- ④ タグを整える（PC・管理者） ---
+# --- ②の補足: タグを整える（PC・管理者。短め） ---
 def take_tags(d, base, tag_ids):
     page = d.page
     page.goto(f"{base}/skill#/tags")
@@ -381,37 +392,28 @@ def take_tags(d, base, tag_ids):
     d.wait(0.6)
     d.mark("start")
     d.caption("tags_candidate")
-    d.wait(0.4)
-    d.highlight("tr[id^=candidate-]", 2.2)
-    d.caption("tags_adopt")
+    d.wait(0.3)
+    d.highlight("tr[id^=candidate-]", 1.4)
     d.tap("tr[id^=candidate-] >> text=新しいタグにする")
-    d.wait(0.4)
+    d.wait(0.3)
     d.tap("select[id^=adopt-category-]", click=False)
     page.select_option("select[id^=adopt-category-]", "資材")
-    d.wait(0.5)
+    d.wait(0.3)
     d.tap("text=採用する")
     page.wait_for_selector("text=採用しました")
-    d.wait(0.3)
-    d.highlight(".notice", 1.2)
+    d.wait(0.6)
     d.caption("tags_alias")
     row = f"#tag-row-{tag_ids['配線接続']}"
     d.scroll_to(row)
-    d.highlight(row, 1.0)
     d.tap(f"{row} >> text=編集")
-    d.wait(1.0)  # 編集フォームまで画面が動く
+    d.wait(0.9)  # 編集フォームまで画面が動く
     d.tap("#tag-aliases")
     page.keyboard.press("End")
-    d.type_slowly("|結線", per_char=0.35)
-    d.highlight("#tag-aliases", 1.0)
+    d.type_slowly("|結線", per_char=0.32)
     d.tap("#tag-save")
     page.wait_for_selector("text=タグを保存しました")
-    d.wait(0.4)
-    d.caption("tags_rematch")
-    d.scroll_top()
-    d.tap("button:has-text('全動画のタグを付け直す')")
-    page.wait_for_selector("text=本の動画のタグを付け直しました")
     d.wait(0.3)
-    d.highlight(".notice", 1.6)
+    d.highlight(".notice", 0.9)
     d.mark("end")
 
 
@@ -458,8 +460,9 @@ def main():
         browser = p.chromium.launch(executable_path=args.chromium,
                                     args=["--autoplay-policy=no-user-gesture-required"])
         manifest["post"] = record(take_post, "post", browser, out, PHONE, "finger", base, args.video)
-        manifest["find_watch"] = record(take_find_and_watch, "find_watch", browser, out, PHONE, "finger", base, 1)
+        manifest["find"] = record(take_find, "find", browser, out, PHONE, "finger", base)
         manifest["tags"] = record(take_tags, "tags", browser, out, PC, "arrow", base, tag_ids)
+        manifest["search_watch"] = record(take_search_and_watch, "search_watch", browser, out, PHONE, "finger", base, 1)
         browser.close()
     server.should_exit = True
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
