@@ -57,7 +57,7 @@ PROCEDURE = {"steps": [{
 TAG_TERMS = {"steps": [{"step_index": 0, "terms": [
     {"word": "端子台への結束", "category": "作業"}, {"word": "電線", "category": "資材"},
     {"word": "ドライバー", "category": "道具"}, {"word": "感電", "category": "安全"},
-    {"word": "絶縁テープ", "category": "資材"}]}]}  # 絶縁テープはタグ一覧に無いので新タグ候補になる
+    {"word": "ビニールテープ", "category": "資材"}]}]}  # ビニールテープはタグ一覧に無いので新タグ候補になる
 WORK_TYPE = {"work_type": "配線接続", "new_work_type": ""}
 
 
