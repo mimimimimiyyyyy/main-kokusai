@@ -1,8 +1,8 @@
 """
 使い方の紹介動画を組み立てる（参考: ホテル_メニュー開発.mp4 の作り）。
 
-構成: タイトル → ① 投稿する（スマホ）→ ② 探す（スマホ）→ ②の補足 タグを整える（PC・短め）
-→ ② 言葉で探す〜③ 見て学ぶ（スマホ）→ タイトル
+構成: タイトル → ① 投稿する（スマホ）→ ② 見て学ぶ（スマホ）→ ③ 探す（スマホ）
+→ ③の補足 タグを整える（PC・短め）→ ③ 言葉で探す（スマホ）→ タイトル
 - スマホの場面: スマホを右に大きく置き、左に「段階の札・役割・区切り線・説明文」
 - PCの場面: 画面を影付きのカードで大きく見せ、下に「段階の札・説明文」
 - 待ち時間（AIの自動処理）は早送りし、「▶▶ 早送り ×N」の札を出す
@@ -26,7 +26,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 HERE = Path(__file__).resolve().parent
 TELOPS = HERE / "telops.csv"
 W, H, FPS = 1920, 1080, 30
-TAKES = ["post", "find", "tags", "search_watch"]
+TAKES = ["post", "watch", "find", "tags", "search"]
 TITLE_SECONDS = 4.0
 FF_TARGET_SECONDS = 4.0  # 待ち時間は、この秒数まで早送りする
 FADE = 0.25

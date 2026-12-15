@@ -1,8 +1,8 @@
 """
 紹介動画の画面録画。アプリをこの場で起動し、ブラウザで使い方どおりに操作しながら録画する。
 
-- 録画は4本: ① 投稿する（スマホ）、② 探す（スマホ）、②の補足 タグを整える（PC・短め）、
-  ② 言葉で探す〜③ 見て学ぶ（スマホ）
+- 録画は5本: ① 投稿する（スマホ）、② 見て学ぶ（スマホ）、③ 探す（スマホ）、
+  ③の補足 タグを整える（PC・短め）、③ 言葉で探す（スマホ）
 - スマホの場面はスマホの大きさ（390x844）、PCの場面は 1200x675 で録画する。枠は compose_promo.py で付ける
 - 説明文（テロップ）は録画に入れない。各説明文を出し始める時刻を manifest.json に記録し、
   compose_promo.py が telops.csv の文言を後から合成する
@@ -296,57 +296,22 @@ def take_post(d, base, video_path):
     d.mark("end")
 
 
-# --- ② 探す: 作業の種類・タグ（スマホ・若手） ---
-def take_find(d, base):
+# --- ② 見て学ぶ（スマホ・若手） ---
+def take_watch(d, base, video_id):
     page = d.page
-    page.goto(f"{base}/skill#/")
-    page.wait_for_selector(".work-grid a")
-    d.wait(0.6)
-    d.mark("start")
-    d.caption("find_browse")
-    d.wait(0.5)
-    d.tap(".work-grid a:has-text('電気工事')")
-    page.wait_for_selector(".work-grid a:has-text('配線接続')")
-    d.wait(0.6)
-    d.tap(".work-grid a:has-text('配線接続')")
-    page.wait_for_selector("#video-list .video-card")
-    d.wait(0.6)
-    d.caption("find_tag")
-    d.tap(".tag-filter:has-text('感電防止')")
-    page.wait_for_selector(".tag-filter.selected")
-    d.wait(0.5)
-    d.highlight(".tag-filter.selected", 1.0)
-    d.highlight("#video-list .video-card", 1.4)
-    d.mark("end")
-
-
-# --- ② 言葉で探す〜③ 見て学ぶ（スマホ・若手） ---
-def take_search_and_watch(d, base, video_id):
-    page = d.page
-    page.goto(f"{base}/skill#/")
-    page.wait_for_selector(".work-grid a")
-    d.wait(0.6)
-    d.mark("start")
-    d.caption("find_search")
-    d.tap("header a[title='検索']")
-    page.wait_for_selector("#search-input")
-    d.tap("#search-input")
-    d.type_slowly("端子台")
-    d.tap(".search-form button")
-    page.wait_for_selector("#search-results .search-result")
-    d.wait(0.5)
-    d.highlight("#search-results .hits", 2.0)
-
-    d.caption("watch_jump")
-    d.tap("#search-results a.hit:has-text('字幕')")
+    page.goto(f"{base}/skill#/video/{video_id}")
     page.wait_for_selector("#player")
     page.wait_for_function("document.getElementById('player').readyState >= 2", timeout=30000)
-    page.evaluate("document.getElementById('player').currentTime = 0; document.getElementById('player').play()")
+    d.wait(0.6)
+    d.mark("start")
+    d.caption("watch_subtitle")
+    d.wait(0.4)
+    d.tap("#player", click=False)
+    page.evaluate("document.getElementById('player').play()")
     # 指の丸が字幕やボタンの文字に重ならないよう、ボタンの並びの右端の余白へ逃がす
     t = d.loc(".player-tools").bounding_box()
     d.move_to_point(t["x"] + t["width"] - 24, t["y"] + t["height"] / 2, ms=450)
     d.wait(0.3)
-    d.caption("watch_subtitle")
     b = d.loc("#player").bounding_box()
     d.highlight_rect(b["x"] + 8, b["y"] + b["height"] * 0.33, b["width"] - 16, b["height"] * 0.24, 1.8)
     page.wait_for_function("document.getElementById('player').ended", timeout=15000)
@@ -384,7 +349,59 @@ def take_search_and_watch(d, base, video_id):
     d.mark("end")
 
 
-# --- ②の補足: タグを整える（PC・管理者。短め） ---
+# --- ③ 探す: 作業の種類・タグ（スマホ・若手） ---
+def take_find(d, base):
+    page = d.page
+    page.goto(f"{base}/skill#/")
+    page.wait_for_selector(".work-grid a")
+    d.wait(0.6)
+    d.mark("start")
+    d.caption("find_browse")
+    d.wait(0.5)
+    d.tap(".work-grid a:has-text('電気工事')")
+    page.wait_for_selector(".work-grid a:has-text('配線接続')")
+    d.wait(0.6)
+    d.tap(".work-grid a:has-text('配線接続')")
+    page.wait_for_selector("#video-list .video-card")
+    d.wait(0.6)
+    d.caption("find_tag")
+    d.tap(".tag-filter:has-text('感電防止')")
+    page.wait_for_selector(".tag-filter.selected")
+    d.wait(0.5)
+    d.highlight(".tag-filter.selected", 1.0)
+    d.highlight("#video-list .video-card", 1.4)
+    d.mark("end")
+
+
+# --- ③ 言葉で探す（スマホ・若手） ---
+def take_search(d, base):
+    page = d.page
+    page.goto(f"{base}/skill#/")
+    page.wait_for_selector(".work-grid a")
+    d.wait(0.6)
+    d.mark("start")
+    d.caption("find_search")
+    d.tap("header a[title='検索']")
+    page.wait_for_selector("#search-input")
+    d.tap("#search-input")
+    d.type_slowly("端子台")
+    d.tap(".search-form button")
+    page.wait_for_selector("#search-results .search-result")
+    d.wait(0.5)
+    d.highlight("#search-results .hits", 2.0)
+    d.caption("find_jump")
+    d.tap("#search-results a.hit:has-text('字幕')")
+    page.wait_for_selector("#player")
+    page.wait_for_function("document.getElementById('player').readyState >= 2", timeout=30000)
+    page.evaluate("document.getElementById('player').currentTime = 0; document.getElementById('player').play()")
+    t = d.loc(".player-tools").bounding_box()
+    d.move_to_point(t["x"] + t["width"] - 24, t["y"] + t["height"] / 2, ms=450)
+    page.wait_for_function("document.getElementById('player').ended", timeout=15000)
+    d.wait(0.8)
+    d.mark("end")
+
+
+# --- ③の補足: タグを整える（PC・管理者。短め） ---
 def take_tags(d, base, tag_ids):
     page = d.page
     page.goto(f"{base}/skill#/tags")
@@ -460,9 +477,10 @@ def main():
         browser = p.chromium.launch(executable_path=args.chromium,
                                     args=["--autoplay-policy=no-user-gesture-required"])
         manifest["post"] = record(take_post, "post", browser, out, PHONE, "finger", base, args.video)
+        manifest["watch"] = record(take_watch, "watch", browser, out, PHONE, "finger", base, 1)
         manifest["find"] = record(take_find, "find", browser, out, PHONE, "finger", base)
         manifest["tags"] = record(take_tags, "tags", browser, out, PC, "arrow", base, tag_ids)
-        manifest["search_watch"] = record(take_search_and_watch, "search_watch", browser, out, PHONE, "finger", base, 1)
+        manifest["search"] = record(take_search, "search", browser, out, PHONE, "finger", base)
         browser.close()
     server.should_exit = True
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
