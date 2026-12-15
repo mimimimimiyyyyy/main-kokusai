@@ -1,5 +1,6 @@
 // 紹介動画の録画のときだけ画面に重ねる表示（アプリ本体には入れない）。
 // - タップ位置: 指の位置を示す丸が動き、タップした所に波紋が広がる
+//   （PCの場面では window.__promoPointer = "arrow" にして、マウスの矢印を出す）
 // - 注目箇所: 枠で囲む
 // テロップはここでは出さない（録画に焼き込まず、後から合成する）。
 (() => {
@@ -18,6 +19,9 @@
                     border-radius:50%; background:rgba(30,30,30,0.35); border:3px solid #fff; box-shadow:0 0 0 2px rgba(0,0,0,0.35);
                     box-sizing:border-box; transition-property:left,top,transform; transition-timing-function:ease-in-out; }
                 #promo-cursor.down { transform:scale(0.8); }
+                #promo-cursor.arrow { width:30px; height:30px; margin:0; border:none; border-radius:0; background:none; box-shadow:none;
+                    transform-origin:0 0; filter:drop-shadow(1px 2px 2px rgba(0,0,0,0.45)); }
+                #promo-cursor.arrow.down { transform:scale(0.88); }
                 .promo-ripple { position:fixed; width:20px; height:20px; margin:-10px 0 0 -10px; border-radius:50%;
                     border:4px solid #ff6d00; box-sizing:border-box; animation:promo-ripple 0.7s ease-out forwards; }
                 @keyframes promo-ripple { from { transform:scale(0.6); opacity:1; } to { transform:scale(3.4); opacity:0; } }
@@ -35,6 +39,10 @@
         if (!c) {
             c = document.createElement("div");
             c.id = "promo-cursor";
+            if (window.__promoPointer === "arrow") {
+                c.classList.add("arrow");
+                c.innerHTML = '<svg width="30" height="30" viewBox="0 0 30 30"><path d="M3 2 L3 24 L9 18.5 L13.2 27.5 L17 25.8 L12.9 17 L21 17 Z" fill="#111" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg>';
+            }
             // ページを移っても、直前の位置から続けて動くようにする
             const saved = JSON.parse(sessionStorage.getItem("promo-cursor") || "null") || [window.innerWidth * 0.7, window.innerHeight * 0.75];
             c.style.left = `${saved[0]}px`;

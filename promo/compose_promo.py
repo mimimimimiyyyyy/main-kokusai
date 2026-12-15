@@ -1,19 +1,18 @@
 """
-紹介動画（約2分）を組み立てる。
+使い方の紹介動画を組み立てる（参考: ホテル_メニュー開発.mp4 の作り）。
 
-1. カットごとに、テロップなしの動画（1920x1080）を作る
-   - カット1・2: 作業映像（--work-video）を全画面で
-   - カット3・9・10: 図・タイトル画面（この中で描く）
-   - カット4〜8: record_screens.py の画面録画を、スマホの枠に入れて
-2. つないで、テロップなしの完成版（promo_clean.mp4）を作る
-3. telops.csv のテロップを合成して、promo_telops.mp4 を作る
+構成: タイトル → ① 投稿する（スマホ）→ ② 探す・③ 見て学ぶ（スマホ）→ ④ タグを整える（PC）→ タイトル
+- スマホの場面: スマホを右に大きく置き、左に「段階の札・役割・区切り線・説明文」
+- PCの場面: 画面を影付きのカードで大きく見せ、下に「段階の札・説明文」
+- 待ち時間（AIの自動処理）は早送りし、「▶▶ 早送り ×N」の札を出す
 
-テロップの文言・表示時間を直すときは telops.csv を書き換えて `--telops-only` で合成だけやり直す
-（録画やカットの作り直しは不要）。
+説明文（テロップ）は録画に入っていない。telops.csv の文言を、録画で記録した時刻に合わせて合成する。
+文言を直すときは telops.csv を書き換えて `--telops-only` で合成だけやり直す（録画し直しは不要）。
 
 使い方:
-    python promo/compose_promo.py --work-video 作業動画.mp4 --rec 録画フォルダ --out 出力フォルダ
-    python promo/compose_promo.py --out 出力フォルダ --telops-only
+    python promo/compose_promo.py --rec 録画フォルダ --out 出力フォルダ
+    python promo/compose_promo.py --rec 録画フォルダ --out 出力フォルダ --telops-only
+出力: promo.mp4（説明文あり）、promo_clean.mp4（説明文・早送りの札なし）
 """
 import argparse
 import csv
@@ -21,43 +20,36 @@ import json
 import subprocess
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 HERE = Path(__file__).resolve().parent
 TELOPS = HERE / "telops.csv"
 W, H, FPS = 1920, 1080, 30
-FONT_CANDIDATES = ["/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
-                   "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf"]
-FONT_NAME = "IPAGothic"
-ACCENT = (230, 126, 0)
+TAKES = ["post", "find_watch", "tags"]
+TITLE_SECONDS = 4.0
+FF_TARGET_SECONDS = 4.0  # 待ち時間は、この秒数まで早送りする
+FADE = 0.25
 
-# 台本のカット（秒数の合計は1分54秒）
-CUTS = [
-    ("cut01", 8, "footage_wide"),
-    ("cut02", 10, "footage_close"),
-    ("cut03", 10, "diagram"),
-    ("cut04", 14, "phone"),
-    ("cut05", 12, "phone"),
-    ("cut06", 18, "phone"),
-    ("cut07", 14, "phone"),
-    ("cut08", 20, "phone"),
-    ("cut09", 8, "diagram"),
-    # ("cut10", 6, "endcard"),  # 終わりのタイトル画面。使うときは、この行と telops.csv の最後の行を戻す
-]
-# 画面録画を台本の秒数に合わせるとき、どこまで速めてよいか（文字入力が速く見えすぎないように）
-MAX_SPEEDUP = {"cut05": 3.0}  # 自動処理の待ち時間は早送りしてよい
-DEFAULT_MAX_SPEEDUP = 1.2
+# 色（参考動画に合わせる）
+BG = (235, 240, 241)
+TITLE_BG = (236, 238, 241)
+PILL = (63, 101, 128)
+INK = (30, 42, 53)
+SUB = (79, 91, 102)
+RULE = (200, 208, 213)
 
-# スマホの枠（画面録画は 390x844）
-SCREEN_H = 860
-SCREEN_W = round(SCREEN_H * 390 / 844)
-BEZEL = 16
-PHONE_W, PHONE_H = SCREEN_W + BEZEL * 2, SCREEN_H + BEZEL * 2
-PHONE_X, PHONE_Y = (W - PHONE_W) // 2, 26
+FONT_BOLD = ["/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf"]
+
+# スマホの場面: スマホは右（録画 390x844 を 1.11 倍）
+PHONE_SCREEN = (433, 937)
+PHONE_BEZEL = 18
+PHONE_POS = (1180, 53)
+# PCの場面: 画面のカード（録画 1200x675 を 1.36 倍）
+PC_CARD = (144, 22, 1632, 918)
 
 
 def font(size):
-    for path in FONT_CANDIDATES:
+    for path in FONT_BOLD:
         if Path(path).exists():
             return ImageFont.truetype(path, size)
     raise SystemExit("日本語フォントが見つかりません")
@@ -67,220 +59,258 @@ def run(args):
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *args], check=True)
 
 
-# --- 図・背景を描く ---
-def background(path):
-    img = Image.new("RGB", (W, H))
-    draw = ImageDraw.Draw(img)
-    for y in range(H):
-        t = y / H
-        draw.line([(0, y), (W, y)], fill=(int(245 - 14 * t), int(241 - 14 * t), int(235 - 16 * t)))
-    draw.rectangle([0, 0, W, 10], fill=ACCENT)
-    img.save(path)
-
-
-def phone_bezel(path):
-    """画面の部分だけ透明にしたスマホの枠。"""
-    img = Image.new("RGBA", (PHONE_W, PHONE_H), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle([0, 0, PHONE_W - 1, PHONE_H - 1], radius=58, fill=(20, 20, 22, 255))
-    draw.rounded_rectangle([3, 3, PHONE_W - 4, PHONE_H - 4], radius=55, outline=(70, 70, 74, 255), width=2)
-    mask = Image.new("L", (PHONE_W, PHONE_H), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([BEZEL, BEZEL, BEZEL + SCREEN_W - 1, BEZEL + SCREEN_H - 1], radius=44, fill=255)
-    img.paste((0, 0, 0, 0), (0, 0), mask)
-    shadow = Image.new("RGBA", (PHONE_W + 60, PHONE_H + 60), (0, 0, 0, 0))
-    ImageDraw.Draw(shadow).rounded_rectangle([30, 36, PHONE_W + 30, PHONE_H + 36], radius=60, fill=(0, 0, 0, 70))
-    from PIL import ImageFilter
-    shadow = shadow.filter(ImageFilter.GaussianBlur(14))
-    full = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    full.alpha_composite(shadow, (PHONE_X - 30, PHONE_Y - 30))
-    # 影の上に、画面部分を抜いた枠を重ねる（画面部分は録画が見えるように透明のまま）
-    hole = Image.new("L", (W, H), 0)
-    ImageDraw.Draw(hole).rounded_rectangle([PHONE_X + BEZEL, PHONE_Y + BEZEL, PHONE_X + BEZEL + SCREEN_W - 1,
-                                            PHONE_Y + BEZEL + SCREEN_H - 1], radius=44, fill=255)
-    full.paste((0, 0, 0, 0), (0, 0), hole)
-    full.alpha_composite(img, (PHONE_X, PHONE_Y))
-    full.save(path)
-
-
-def draw_icon(draw, kind, cx, cy):
-    if kind == "camera":  # スマホで撮影
-        draw.rounded_rectangle([cx - 55, cy - 95, cx + 55, cy + 95], radius=18, fill=(45, 45, 48))
-        draw.rounded_rectangle([cx - 45, cy - 80, cx + 45, cy + 70], radius=8, fill=(120, 170, 210))
-        draw.ellipse([cx - 16, cy - 20, cx + 16, cy + 12], fill=(220, 40, 40))
-    elif kind == "auto":  # 自動で整理（書類と字幕）
-        draw.rounded_rectangle([cx - 70, cy - 90, cx + 70, cy + 90], radius=10, fill=(255, 255, 255), outline=(60, 60, 60), width=5)
-        for i, w in enumerate([100, 80, 100, 60]):
-            draw.rounded_rectangle([cx - 50, cy - 60 + i * 35, cx - 50 + w, cy - 46 + i * 35], radius=6, fill=ACCENT if i == 0 else (150, 150, 150))
-    else:  # いつでも学べる（再生）
-        draw.rounded_rectangle([cx - 90, cy - 65, cx + 90, cy + 65], radius=14, fill=(45, 45, 48))
-        draw.polygon([(cx - 22, cy - 34), (cx - 22, cy + 34), (cx + 38, cy)], fill=(255, 255, 255))
-
-
-def diagram(path):
-    """撮影 → 自動で整理 → いつでも学べる の図（文字は図の一部。説明のテロップは別に合成）。"""
-    background(path)
-    img = Image.open(path)
-    draw = ImageDraw.Draw(img)
-    cards = [("camera", "① 撮影", "スマホで撮って投稿"), ("auto", "② 自動で整理", "字幕・手順書・タグ"),
-             ("auto_play", "③ いつでも学べる", "検索・見たい場面から再生")]
-    cw, ch, gap = 470, 520, 110
-    x0 = (W - (cw * 3 + gap * 2)) // 2
-    y0 = 170
-    for i, (icon, label, sub) in enumerate(cards):
-        x = x0 + i * (cw + gap)
-        draw.rounded_rectangle([x + 6, y0 + 10, x + cw + 6, y0 + ch + 10], radius=28, fill=(0, 0, 0, 30))
-        draw.rounded_rectangle([x, y0, x + cw, y0 + ch], radius=28, fill=(255, 255, 255), outline=ACCENT, width=6)
-        draw_icon(draw, "camera" if icon == "camera" else ("auto" if icon == "auto" else "play"), x + cw // 2, y0 + 170)
-        f1, f2 = font(54), font(34)
-        draw.text((x + cw // 2, y0 + 340), label, font=f1, fill=(34, 34, 34), anchor="mm")
-        draw.text((x + cw // 2, y0 + 420), sub, font=f2, fill=(90, 90, 90), anchor="mm")
-        if i < 2:
-            ax = x + cw + 22
-            draw.polygon([(ax, y0 + ch // 2 - 34), (ax, y0 + ch // 2 + 34), (ax + 64, y0 + ch // 2)], fill=ACCENT)
-    img.save(path)
-
-
-def endcard(path):
-    img = Image.new("RGB", (W, H), (38, 40, 43))
-    draw = ImageDraw.Draw(img)
-    draw.rectangle([W // 2 - 260, H // 2 + 90, W // 2 + 260, H // 2 + 98], fill=ACCENT)
-    img.save(path)
-
-
-# --- カットを作る ---
-def still_clip(image, seconds, out, zoom=0.04):
-    """静止画を、ゆっくり寄りながら見せる。"""
-    frames = seconds * FPS
-    run(["-loop", "1", "-framerate", str(FPS), "-i", str(image), "-t", str(seconds),
-         "-vf", f"zoompan=z='1+{zoom}*on/{frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS},format=yuv420p",
-         "-c:v", "libx264", "-preset", "medium", "-crf", "18", str(out)])
-
-
-def footage_clip(source, seconds, out, close=False):
-    """作業映像を全画面で。元が短いので、ゆっくり再生してゆっくり寄る。"""
-    duration = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
-                                     str(source)], capture_output=True, text=True).stdout.strip())
-    slow = max(seconds / duration, 1.0)
-    crop = "crop=iw/1.5:ih/1.5:(iw-ow)/2:ih-oh," if close else ""
-    frames = seconds * FPS
-    vf = (f"setpts={slow}*PTS,fps={FPS},{crop}scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
-          f"zoompan=z='1+0.06*on/{frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={FPS},"
-          f"tpad=stop_mode=clone:stop_duration={seconds},format=yuv420p")
-    run(["-i", str(source), "-an", "-t", str(seconds), "-vf", vf, "-c:v", "libx264", "-preset", "medium", "-crf", "18", str(out)])
-
-
-def phone_clip(recording, start, end, seconds, out, bg, bezel, max_speedup):
-    """画面録画の start〜end を、スマホの枠に入れて台本の秒数に合わせる。"""
-    length = end - start
-    speed = min(max(length / seconds, 1.0), max_speedup)
-    screen = (f"[1:v]trim=start={start}:end={end},setpts=(PTS-STARTPTS)/{speed},fps={FPS},"
-              f"scale={SCREEN_W}:{SCREEN_H}:flags=lanczos,tpad=stop_mode=clone:stop_duration={seconds}[s]")
-    graph = (f"{screen};[0:v][s]overlay={PHONE_X + BEZEL}:{PHONE_Y + BEZEL}[a];"
-             f"[a][2:v]overlay=0:0,trim=duration={seconds},format=yuv420p[v]")
-    run(["-loop", "1", "-framerate", str(FPS), "-i", str(bg), "-i", str(recording),
-         "-loop", "1", "-framerate", str(FPS), "-i", str(bezel),
-         "-filter_complex", graph, "-map", "[v]", "-t", str(seconds),
-         "-c:v", "libx264", "-preset", "medium", "-crf", "18", str(out)])
-    return speed
-
-
-def recording_ranges(rec_dir):
-    """manifest.json から、各カットの録画ファイルと開始・終了時刻を取り出す。"""
-    manifest = json.loads((Path(rec_dir) / "manifest.json").read_text(encoding="utf-8"))
-    m = manifest["cut04_05"]
-    ranges = {"cut04": (m["file"], m["marks"]["cut04"], m["marks"]["cut05"]),
-              "cut05": (m["file"], m["marks"]["cut05"], m["marks"]["end"])}
-    for name in ("cut06", "cut07", "cut08"):
-        ranges[name] = (manifest[name]["file"], manifest[name]["marks"][name], manifest[name]["marks"]["end"])
-    return ranges
-
-
-# --- テロップ ---
-def ass_time(t):
-    cs = int(round(t * 100))
-    return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
-
-
-def write_ass(path):
-    """telops.csv から字幕ファイル（ASS）を作る。bottom=画面下の帯、title=画面中央の大きな文字。"""
-    lines = [
-        "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {W}", f"PlayResY: {H}", "WrapStyle: 0", "",
-        "[V4+ Styles]",
-        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
-        "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: bottom,{FONT_NAME},58,&H00FFFFFF,&H00FFFFFF,&H64202020,&H64202020,1,0,0,0,100,100,2,0,3,18,0,2,80,80,46,1",
-        f"Style: title,{FONT_NAME},118,&H00FFFFFF,&H00FFFFFF,&H00202020,&H80000000,1,0,0,0,100,100,6,0,1,6,3,5,80,80,0,1",
-        "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
-    ]
+def load_telops():
     with open(TELOPS, encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            text = row["text"].replace("\n", "\\N")
-            lines.append(f"Dialogue: 0,{ass_time(float(row['start']))},{ass_time(float(row['end']))},{row['style']},,0,0,0,,"
-                         f"{{\\fad(250,250)}}{text}")
-    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return {row["id"]: row for row in csv.DictReader(f)}
 
 
-def burn_telops(out_dir):
-    out_dir = Path(out_dir)
-    ass = out_dir / "telops.ass"
-    write_ass(ass)
-    fontdir = str(Path(FONT_CANDIDATES[0]).parent)
-    run(["-i", str(out_dir / "promo_clean.mp4"), "-vf", f"subtitles={ass}:fontsdir={fontdir}",
-         "-c:v", "libx264", "-preset", "medium", "-crf", "18", str(out_dir / "promo_telops.mp4")])
-    print(f"テロップを合成しました: {out_dir / 'promo_telops.mp4'}")
+# --- 描画 ---
+def pill(draw, x, y, text, size, pad_x, height):
+    f = font(size)
+    w = draw.textlength(text, font=f) + pad_x * 2
+    draw.rounded_rectangle([x, y, x + w, y + height], radius=height // 2, fill=PILL)
+    draw.text((x + pad_x, y + height / 2), text, font=f, fill="white", anchor="lm")
+    return x + w
 
 
-def build(work_video, rec_dir, out_dir):
-    out_dir = Path(out_dir)
-    clean = out_dir / "clean"
+def wrap(draw, text, f, width):
+    """
+    説明文を折り返す。言葉の途中で切れないよう、「、」「。」の後ろで改行する
+    （それでも1行に入らないときだけ、文字の途中で折り返す）。CSVの \\n でも改行できる。
+    """
+    import re
+    lines = []
+    for part in text.replace("\\n", "\n").split("\n"):
+        line = ""
+        for chunk in [c for c in re.split(r"(?<=[、。])", part) if c]:
+            if draw.textlength(line + chunk, font=f) <= width:
+                line += chunk
+                continue
+            if line:
+                lines.append(line)
+                line = ""
+            for ch in chunk:
+                if draw.textlength(line + ch, font=f) > width and line:
+                    lines.append(line)
+                    line = ch
+                else:
+                    line += ch
+        lines.append(line)
+    return lines
+
+
+def caption_phone(row, path):
+    """スマホの場面の左側: 段階の札・役割・区切り線・説明文。"""
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    right = pill(draw, 150, 150, row["label"], 44, 30, 72)
+    if row["role"]:
+        draw.text((right + 22, 186), row["role"], font=font(40), fill=SUB, anchor="lm")
+    draw.line([(150, 250), (1010, 250)], fill=RULE, width=3)
+    f = font(60)
+    for i, line in enumerate(wrap(draw, row["text"], f, 940)):
+        draw.text((150, 300 + i * 90), line, font=f, fill=INK)
+    img.save(path)
+
+
+def caption_pc(row, path):
+    """PCの場面の下: 段階の札・説明文。"""
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    right = pill(draw, PC_CARD[0], 985, row["label"], 34, 24, 56)
+    draw.text((right + 26, 1013), row["text"], font=font(44), fill=INK, anchor="lm")
+    img.save(path)
+
+
+def ff_badge(text, center, path):
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    f = font(36)
+    w = draw.textlength(text, font=f) + 64
+    x, y = center[0] - w / 2, center[1] - 34
+    draw.rounded_rectangle([x, y, x + w, y + 68], radius=34, fill=(40, 52, 64, 225))
+    draw.text((center[0], center[1]), text, font=f, fill="white", anchor="mm")
+    img.save(path)
+
+
+def plain(color, path):
+    Image.new("RGB", (W, H), color).save(path)
+
+
+def phone_frame(path):
+    """スマホの枠と影（画面の部分は透明）。"""
+    sw, sh = PHONE_SCREEN
+    pw, ph = sw + PHONE_BEZEL * 2, sh + PHONE_BEZEL * 2
+    x0, y0 = PHONE_POS
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle([x0 + 6, y0 + 22, x0 + pw + 6, y0 + ph + 22], radius=70, fill=(20, 30, 40, 70))
+    img.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(22)))
+    body = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(body).rounded_rectangle([x0, y0, x0 + pw, y0 + ph], radius=66, fill=(28, 31, 35, 255))
+    img.alpha_composite(body)
+    hole = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(hole).rounded_rectangle([x0 + PHONE_BEZEL, y0 + PHONE_BEZEL, x0 + PHONE_BEZEL + sw,
+                                            y0 + PHONE_BEZEL + sh], radius=48, fill=255)
+    img.paste((0, 0, 0, 0), (0, 0), hole)
+    img.save(path)
+
+
+def pc_shadow(path):
+    x, y, w, h = PC_CARD
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(img).rectangle([x + 4, y + 16, x + w + 4, y + h + 16], fill=(20, 30, 40, 60))
+    img = img.filter(ImageFilter.GaussianBlur(20))
+    img.save(path)
+
+
+def title_card(telops, path):
+    """タイトル: PROTOTYPE DEMO・アプリ名・段階の札（①→②→③→④）。"""
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    row = telops["title"]
+    draw.text((180, 398), row["label"], font=font(36), fill=PILL, anchor="ls")
+    draw.text((180, 540), row["text"], font=font(104), fill=INK, anchor="ls")
+    labels = []
+    for r in telops.values():
+        if r["id"] != "title" and r["label"] not in labels:
+            labels.append(r["label"])
+    x = 180
+    for i, label in enumerate(labels):
+        x = pill(draw, x, 630, label, 38, 30, 74)
+        if i < len(labels) - 1:
+            draw.text((x + 38, 667), "→", font=font(36), fill=(150, 160, 168), anchor="mm")
+            x += 76
+    img.save(path)
+
+
+# --- 時間の扱い（早送りした部分の前後で、説明文の時刻をずらす） ---
+def segments(take):
+    m = take["marks"]
+    if "ff_start" in m:
+        speed = (m["ff_end"] - m["ff_start"]) / FF_TARGET_SECONDS
+        return [(m["start"], m["ff_start"], 1.0), (m["ff_start"], m["ff_end"], speed), (m["ff_end"], m["end"], 1.0)]
+    return [(m["start"], m["end"], 1.0)]
+
+
+def remap(t, segs):
+    out = 0.0
+    for a, b, speed in segs:
+        if t <= b:
+            return out + max(t - a, 0) / speed
+        out += (b - a) / speed
+    return out
+
+
+def take_screen(take, path):
+    """録画から使う部分を切り出し、待ち時間を早送りする。"""
+    segs = segments(take)
+    parts = "".join(f"[0:v]trim=start={a}:end={b},setpts=(PTS-STARTPTS)/{s},fps={FPS}[p{i}];" for i, (a, b, s) in enumerate(segs))
+    graph = parts + "".join(f"[p{i}]" for i in range(len(segs))) + f"concat=n={len(segs)}:v=1:a=0[v]"
+    run(["-i", take["file"], "-filter_complex", graph, "-map", "[v]", "-c:v", "libx264", "-preset", "medium", "-crf", "16", str(path)])
+    return segs
+
+
+def compose_take(name, take, screen, assets, telops, out, with_telops):
+    segs = segments(take)
+    duration = remap(take["marks"]["end"], segs)
+    phone = take["device"] == "phone"
+    inputs = ["-loop", "1", "-framerate", str(FPS), "-i", str(assets / "bg.png"), "-i", str(screen)]
+    if phone:
+        sx, sy = PHONE_POS[0] + PHONE_BEZEL, PHONE_POS[1] + PHONE_BEZEL
+        scale = f"scale={PHONE_SCREEN[0]}:{PHONE_SCREEN[1]}:flags=lanczos"
+        inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(assets / "phone_frame.png")]
+        graph = f"[1:v]{scale}[s];[0:v][s]overlay={sx}:{sy}[a];[a][2:v]overlay=0:0[b0]"
+    else:
+        x, y, w, h = PC_CARD
+        inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(assets / "pc_shadow.png")]
+        graph = f"[1:v]scale={w}:{h}:flags=lanczos[s];[0:v][2:v]overlay=0:0[a];[a][s]overlay={x}:{y}[b0]"
+    label = "b0"
+    n = 3
+    if with_telops:
+        caps = take["captions"]
+        for i, (cid, t) in enumerate(caps):
+            start = remap(t, segs)
+            end = remap(caps[i + 1][1], segs) if i + 1 < len(caps) else duration
+            png = assets / f"cap_{name}_{i}.png"
+            (caption_phone if phone else caption_pc)(telops[cid], png)
+            inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(png)]
+            fade_in = f"fade=t=in:st={start:.2f}:d={FADE}:alpha=1" if i > 0 else f"fade=t=in:st=0:d=0.01:alpha=1"
+            graph += (f";[{n}:v]format=rgba,{fade_in},fade=t=out:st={max(end - FADE, start):.2f}:d={FADE}:alpha=1[c{n}];"
+                      f"[{label}][c{n}]overlay=0:0:enable='between(t,{start:.2f},{end:.2f})'[b{n}]")
+            label, n = f"b{n}", n + 1
+        if len(segs) == 3:
+            a, b = remap(segs[1][0], segs), remap(segs[1][1], segs)
+            center = ((PHONE_POS[0] + PHONE_BEZEL + PHONE_SCREEN[0] / 2, PHONE_POS[1] + 560) if phone
+                      else (PC_CARD[0] + PC_CARD[2] / 2, PC_CARD[1] + PC_CARD[3] / 2))
+            png = assets / f"ff_{name}.png"
+            ff_badge(f"▶▶ 早送り ×{round(segs[1][2])}", center, png)
+            inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(png)]
+            graph += f";[{label}][{n}:v]overlay=0:0:enable='between(t,{a:.2f},{b:.2f})'[b{n}]"
+            label, n = f"b{n}", n + 1
+    graph += f";[{label}]format=yuv420p[v]"
+    run([*inputs, "-filter_complex", graph, "-map", "[v]", "-t", f"{duration:.2f}",
+         "-c:v", "libx264", "-preset", "medium", "-crf", "18", str(out)])
+    return duration
+
+
+def compose_title(assets, telops, out, fade_out, with_telops):
+    """タイトル画面。最初は最後に文字が消え、最後は文字が出てくる。"""
+    title_card(telops, assets / "title.png")
+    fade = (f"fade=t=out:st={TITLE_SECONDS - 0.7}:d=0.7:alpha=1" if fade_out else "fade=t=in:st=0:d=0.7:alpha=1")
+    if with_telops:
+        graph = f"[1:v]format=rgba,{fade}[t];[0:v][t]overlay=0:0,format=yuv420p[v]"
+        inputs = ["-loop", "1", "-framerate", str(FPS), "-i", str(assets / "title_bg.png"),
+                  "-loop", "1", "-framerate", str(FPS), "-i", str(assets / "title.png")]
+    else:
+        graph = "[0:v]format=yuv420p[v]"
+        inputs = ["-loop", "1", "-framerate", str(FPS), "-i", str(assets / "title_bg.png")]
+    run([*inputs, "-filter_complex", graph, "-map", "[v]", "-t", str(TITLE_SECONDS),
+         "-c:v", "libx264", "-preset", "medium", "-crf", "18", str(out)])
+
+
+def build(rec_dir, out_dir, telops_only):
+    rec_dir, out_dir = Path(rec_dir), Path(out_dir)
     assets = out_dir / "assets"
-    clean.mkdir(parents=True, exist_ok=True)
+    parts = out_dir / "parts"
     assets.mkdir(parents=True, exist_ok=True)
-    background(assets / "background.png")
-    phone_bezel(assets / "phone_frame.png")
-    diagram(assets / "diagram.png")
-    endcard(assets / "endcard.png")
-    ranges = recording_ranges(rec_dir)
+    parts.mkdir(parents=True, exist_ok=True)
+    manifest = json.loads((rec_dir / "manifest.json").read_text(encoding="utf-8"))
+    telops = load_telops()
+    plain(BG, assets / "bg.png")
+    plain(TITLE_BG, assets / "title_bg.png")
+    phone_frame(assets / "phone_frame.png")
+    pc_shadow(assets / "pc_shadow.png")
 
-    report = []
-    for name, seconds, kind in CUTS:
-        out = clean / f"{name}.mp4"
-        note = ""
-        if kind == "footage_wide":
-            footage_clip(work_video, seconds, out)
-        elif kind == "footage_close":
-            footage_clip(work_video, seconds, out, close=True)
-        elif kind == "diagram":
-            # 止め絵をゆっくり拡大すると、拡大の位置が1ドット単位でしか動かずガタついて見えるため、動かさない
-            still_clip(assets / "diagram.png", seconds, out, zoom=0.0)
-        elif kind == "endcard":
-            still_clip(assets / "endcard.png", seconds, out, zoom=0.0)
-        else:
-            file, start, end = ranges[name]
-            speed = phone_clip(file, start, end, seconds, out, assets / "background.png", assets / "phone_frame.png",
-                               MAX_SPEEDUP.get(name, DEFAULT_MAX_SPEEDUP))
-            note = f"録画 {end - start:.1f}秒 → 速さ {speed:.2f}倍"
-        report.append(f"{name}: {seconds}秒 {kind} {note}")
-        print(report[-1])
+    for name in TAKES:
+        screen = parts / f"screen_{name}.mp4"
+        if not (telops_only and screen.exists()):
+            take_screen(manifest[name], screen)
 
-    listing = out_dir / "concat.txt"
-    listing.write_text("".join(f"file '{(clean / f'{n}.mp4').resolve()}'\n" for n, _, _ in CUTS), encoding="utf-8")
-    run(["-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy", str(out_dir / "promo_clean.mp4")])
-    print(f"テロップなしの完成版: {out_dir / 'promo_clean.mp4'}")
-    burn_telops(out_dir)
+    for with_telops, out_name in [(True, "promo.mp4"), (False, "promo_clean.mp4")]:
+        suffix = "" if with_telops else "_clean"
+        files = [parts / f"title_open{suffix}.mp4"]
+        compose_title(assets, telops, files[0], fade_out=True, with_telops=with_telops)
+        for name in TAKES:
+            f = parts / f"{name}{suffix}.mp4"
+            seconds = compose_take(name, manifest[name], parts / f"screen_{name}.mp4", assets, telops, f, with_telops)
+            print(f"{name}: {seconds:.1f}秒")
+            files.append(f)
+        files.append(parts / f"title_close{suffix}.mp4")
+        compose_title(assets, telops, files[-1], fade_out=False, with_telops=with_telops)
+        listing = parts / f"concat{suffix}.txt"
+        listing.write_text("".join(f"file '{f.resolve()}'\n" for f in files), encoding="utf-8")
+        run(["-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy", str(out_dir / out_name)])
+        print(f"作りました: {out_dir / out_name}")
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--work-video", help="カット1・2に使う作業映像")
-    parser.add_argument("--rec", help="record_screens.py の出力フォルダ")
+    parser.add_argument("--rec", required=True, help="record_screens.py の出力フォルダ")
     parser.add_argument("--out", required=True, help="出力フォルダ")
-    parser.add_argument("--telops-only", action="store_true", help="テロップの合成だけやり直す")
+    parser.add_argument("--telops-only", action="store_true", help="録画の切り出しは作り直さず、説明文の合成だけやり直す")
     args = parser.parse_args()
-    if args.telops_only:
-        burn_telops(args.out)
-    else:
-        build(args.work_video, args.rec, args.out)
+    build(args.rec, args.out, args.telops_only)
 
 
 if __name__ == "__main__":
