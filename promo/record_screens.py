@@ -312,23 +312,24 @@ def take_post(d, base, video_path):
     d.caption("post_done")
     d.highlight(".steps-status", 1.4)
     d.highlight("text=動画を見る", 1.4)
-    d.caption("post_stock")
-    page.wait_for_function("document.querySelectorAll('#recent-uploads .video-card').length >= 4")
-    d.scroll_to("#recent-uploads")
-    d.wait(0.6)
-    d.highlight("#recent-uploads", 2.4)
-    d.wait(0.4)
     d.mark("end")
 
 
 # --- ② 見て学ぶ（スマホ・若手） ---
 def take_watch(d, base, video_id):
     page = d.page
-    page.goto(f"{base}/skill#/video/{video_id}")
+    # たまっている動画の一覧から、見たい動画を選ぶ
+    page.goto(f"{base}/skill#/list")
+    page.wait_for_function("document.querySelectorAll('#video-list .video-card').length >= 4")
+    d.wait(0.6)
+    d.mark("start")
+    d.caption("watch_stock")
+    d.wait(0.4)
+    d.highlight("#video-list", 2.4)
+    d.tap(f"#video-list .video-card[href='#/video/{video_id}']")
     page.wait_for_selector("#player")
     page.wait_for_function("document.getElementById('player').readyState >= 2", timeout=30000)
     d.wait(0.6)
-    d.mark("start")
     d.caption("watch_subtitle")
     d.wait(0.4)
     d.tap("#player", click=False)
